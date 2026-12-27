@@ -594,7 +594,7 @@ wots_chain:                                 ; [d, v, ret_pc, ...]
     push WOTS_REL_TABLE                     ; [table, d, v, ret_pc, ...]
     swap1                                   ; [d, table, v, ret_pc, ...]
     byte                                    ; [rel_off, v, ret_pc, ...]
-.wots_pc:                                   ; dotted Geas label emits no JUMPDEST
+.wots_pc:
     pc                                      ; [pc, rel_off, v, ret_pc, ...]
     add                                     ; [target, v, ret_pc, ...]
     jump                                    ; [v, ret_pc, ...]
@@ -674,72 +674,70 @@ wots_s15:                                   ; [v_end, ret_pc, ...]
 ;;; ----------------------------------------------------------------------------
 
 ;;; Load sibling from calldata, order (left, right) by t & 1, and store to MEM_PAYLOAD_0 / 1.
-;;; (`ordered:` is a Geas macro-local label scoped independently per expansion.)
-;;; Stack: [h, t, ...] -> [t, ...]
-#define %merkle_order(cd_off) {
-    push $cd_off                            ; [off, h, t, ...]
-    calldataload                            ; [sib, h, t, ...]
-    push 1                                  ; [1, sib, h, t, ...]
-    dup4                                    ; [t, 1, sib, h, t, ...]
-    and                                     ; [bit, sib, h, t, ...]
-    jumpi @ordered                          ; [sib, h, t, ...]
-    swap1                                   ; [h, sib, t, ...]
-ordered:                                    ; [left, right, t, ...]
-    push MEM_PAYLOAD_0                      ; [0x2a, left, right, t, ...]
-    mstore                                  ; [right, t, ...]
-    push MEM_PAYLOAD_1                      ; [0x3e, right, t, ...]
-    mstore                                  ; [t, ...]
+#define %merkle_order(cd_off) {             ; [h, t]
+    push $cd_off                            ; [off, h, t]
+    calldataload                            ; [sib, h, t]
+    push 1                                  ; [1, sib, h, t]
+    dup4                                    ; [t, 1, sib, h, t]
+    and                                     ; [bit, sib, h, t]
+    jumpi @ordered                          ; [sib, h, t]
+    swap1                                   ; [h, sib, t]
+ordered:                                    ; [left, right, t]
+    push MEM_PAYLOAD_0                      ; [0x2a, left, right, t]
+    mstore                                  ; [right, t]
+    push MEM_PAYLOAD_1                      ; [0x3e, right, t]
+    mstore                                  ; [t]
 }
 
-;;; Order Merkle pair and advance index t := t >> 1. Stack: [h, t, ...] -> [t', ...]
-#define %merkle_pair(cd_off) {
-    %merkle_order($cd_off)                  ; [t, ...]
-    push 1                                  ; [1, t, ...]
-    shr                                     ; [t', ...]
+;;; Order Merkle pair and advance index t := t >> 1.
+#define %merkle_pair(cd_off) {              ; [h, t]
+    %merkle_order($cd_off)                  ; [t]
+    push 1                                  ; [1, t]
+    shr                                     ; [t']
 }
 
-;;; Write ADRS at MEM_ADRS and hash 82-byte internal node. Stack: [adrs, ...] -> [h', ...]
-#define %adrs_and_hash {
-    push MEM_ADRS                           ; [0x0a, adrs, ...]
-    mstore                                  ; [...]
-    push HASH_LEN_NODE                      ; [0x52, ...]
-    push 0                                  ; [0, 0x52, ...]
-    keccak256                               ; [h', ...]
+;;; Write ADRS at MEM_ADRS and hash 82-byte internal node.
+#define %adrs_and_hash {                    ; [adrs]
+    push MEM_ADRS                           ; [0x0a, adrs]
+    mstore                                  ; []
+    push HASH_LEN_NODE                      ; [0x52]
+    push 0                                  ; [0, 0x52]
+    keccak256                               ; [h']
 }
 
-;;; Generic Merkle level (non-last): [h, t, base, ...] -> [h', t', base, ...]
+;;; Generic Merkle level (non-last).
 ;;; Precondition: `base` has word2 = word3 = 0, and t' < 2^32.
-#define %merkle_level(z, cd_off) {
-    %merkle_pair($cd_off)                   ; [t', base, ...]
-    dup2                                    ; [base, t', base, ...]
-    push $z << SH_WORD2                     ; [z<<32, base, t', base, ...]
-    or                                      ; [base_z, t', base, ...]
-    dup2                                    ; [t', base_z, t', base, ...]
-    or                                      ; [adrs, t', base, ...]
-    %adrs_and_hash                          ; [h', t', base, ...]
+#define %merkle_level(z, cd_off) {          ; [h, t, base]
+    %merkle_pair($cd_off)                   ; [t', base]
+    dup2                                    ; [base, t', base]
+    push $z << SH_WORD2                     ; [z<<32, base, t', base]
+    or                                      ; [base_z, t', base]
+    dup2                                    ; [t', base_z, t', base]
+    or                                      ; [adrs, t', base]
+    %adrs_and_hash                          ; [h', t', base]
 }
 
 ;;; Last level of a hypertree Merkle path (z = height): consumes [h, t, base] -> [root].
 ;;; Precondition: `base` has word2 = word3 = 0, and t < 2 (leaf < 2^z, so t' = t >> 1 = 0).
 #define %path_last_level(z, cd_off) {
-    %merkle_order($cd_off)                  ; [t, base, ...]
-    pop                                     ; [base, ...]
-    push $z << SH_WORD2                     ; [z<<32, base, ...]
-    or                                      ; [adrs, ...]
-    %adrs_and_hash                          ; [root, ...]
+    %merkle_order($cd_off)                  ; [t, base]
+    pop                                     ; [base]
+    push $z << SH_WORD2                     ; [z<<32, base]
+    or                                      ; [adrs]
+    %adrs_and_hash                          ; [root]
 }
 
-;;; Height-5 Merkle path: consumes [h, leaf, base] -> [root].
-#define %path5(path_at) {
+;;; Height-5 Merkle path. Returns the root.
+#define %path5(path_at) {                   ; [h, leaf, base]
     %merkle_level(1, CD_SIG + $path_at + (N * 0))
     %merkle_level(2, CD_SIG + $path_at + (N * 1))
     %merkle_level(3, CD_SIG + $path_at + (N * 2))
     %merkle_level(4, CD_SIG + $path_at + (N * 3))
-    %path_last_level(5, CD_SIG + $path_at + (N * 4))
+    %path_last_level(5, CD_SIG + $path_at + (N * 4)) ; [root]
 }
 
-;;; Height-20 Merkle path: consumes [h, leaf, base] -> [root].
-#define %path20(path_at) {
+;;; Height-20 Merkle path. Returns the root.
+#define %path20(path_at) {                  ; [h, leaf, base]
     %merkle_level(1, CD_SIG + $path_at + (N * 0))
     %merkle_level(2, CD_SIG + $path_at + (N * 1))
     %merkle_level(3, CD_SIG + $path_at + (N * 2))
@@ -759,7 +757,7 @@ ordered:                                    ; [left, right, t, ...]
     %merkle_level(17, CD_SIG + $path_at + (N * 16))
     %merkle_level(18, CD_SIG + $path_at + (N * 17))
     %merkle_level(19, CD_SIG + $path_at + (N * 18))
-    %path_last_level(20, CD_SIG + $path_at + (N * 19))
+    %path_last_level(20, CD_SIG + $path_at + (N * 19)) ; [root]
 }
 
 ;;; ----------------------------------------------------------------------------
@@ -773,56 +771,53 @@ ordered:                                    ; [left, right, t, ...]
 ;;; sibling left/right bit for z = 1..10, and at z = 10 the shifted index is constant `c`.
 ;;;
 ;;; Precondition: `fors_base` has word2 = word3 = 0.
-;;; Stack in:  [1:t, 2:fors_base, 3:h_msg, ...]
-;;; Stack out: [1:fors_base, 2:h_msg, ...]
-#define %fors_tree_body(c, base_off) {
+#define %fors_tree_body(c, base_off) {      ; [t, base]
     ;; Level 0: hash FORS secret leaf (ADRS = fors_base | t).
-    push $base_off                          ; [off, t, base, ...]
-    calldataload                            ; [sk, t, base, ...]
-    push MEM_PAYLOAD_0                      ; [0x2a, sk, t, base, ...]
-    mstore                                  ; [t, base, ...]
-    dup2                                    ; [base, t, base, ...]
-    dup2                                    ; [t, base, t, base, ...]
-    or                                      ; [adrs, t, base, ...]
-    push MEM_ADRS                           ; [0x0a, adrs, t, base, ...]
-    mstore                                  ; [t, base, ...]
-    push HASH_LEN_STEP                      ; [0x3e, t, base, ...]
-    push 0                                  ; [0, 0x3e, t, base, ...]
-    keccak256                               ; [h, t, base, ...]
+    push $base_off                          ; [off, t, base]
+    calldataload                            ; [sk, t, base]
+    push MEM_PAYLOAD_0                      ; [0x2a, sk, t, base]
+    mstore                                  ; [t, base]
+    dup2                                    ; [base, t, base]
+    dup2                                    ; [t, base, t, base]
+    or                                      ; [adrs, t, base]
+    push MEM_ADRS                           ; [0x0a, adrs, t, base]
+    mstore                                  ; [t, base]
+    push HASH_LEN_STEP                      ; [0x3e, t, base]
+    push 0                                  ; [0, 0x3e, t, base]
+    keccak256                               ; [h, t, base]
 
     ;; Levels 1..9: reuse generic Merkle level ([h, t, base] -> [h', t', base]).
-    %merkle_level(1, $base_off + (N * 1))
-    %merkle_level(2, $base_off + (N * 2))
-    %merkle_level(3, $base_off + (N * 3))
-    %merkle_level(4, $base_off + (N * 4))
-    %merkle_level(5, $base_off + (N * 5))
-    %merkle_level(6, $base_off + (N * 6))
-    %merkle_level(7, $base_off + (N * 7))
-    %merkle_level(8, $base_off + (N * 8))
-    %merkle_level(9, $base_off + (N * 9))
+    %merkle_level(1, $base_off + (N * 1))   ; [h, t, base]
+    %merkle_level(2, $base_off + (N * 2))   ; [h, t, base]
+    %merkle_level(3, $base_off + (N * 3))   ; [h, t, base]
+    %merkle_level(4, $base_off + (N * 4))   ; [h, t, base]
+    %merkle_level(5, $base_off + (N * 5))   ; [h, t, base]
+    %merkle_level(6, $base_off + (N * 6))   ; [h, t, base]
+    %merkle_level(7, $base_off + (N * 7))   ; [h, t, base]
+    %merkle_level(8, $base_off + (N * 8))   ; [h, t, base]
+    %merkle_level(9, $base_off + (N * 9))   ; [h, t, base]
 
     ;; Level 10 (last): t' is constant c; write root_c to MEM_LEAF_OUT + 20*c.
-    %merkle_order($base_off + (N * 10))     ; [t, base, ...]
-    pop                                     ; [base, ...]
-    dup1                                    ; [base, base, ...]
-    push (FORS_A << SH_WORD2) | $c          ; [adrs_lo, base, base, ...]
-    or                                      ; [adrs, base, ...]
-    %adrs_and_hash                          ; [root_c, base, ...]
-    push MEM_LEAF_OUT + (N * $c)            ; [out, root_c, base, ...]
-    mstore                                  ; [base, ...]
+    %merkle_order($base_off + (N * 10))     ; [t, base]
+    pop                                     ; [base]
+    dup1                                    ; [base, base]
+    push (FORS_A << SH_WORD2) | $c          ; [adrs_lo, base, base]
+    or                                      ; [adrs, base]
+    %adrs_and_hash                          ; [root_c, base]
+    push MEM_LEAF_OUT + (N * $c)            ; [out, root_c, base]
+    mstore                                  ; [base]
 }
 
 ;;; FORS tree c (0..16): extract 10-bit index c from h_msg, form t = (c << 10) | idx, run tree.
-;;; Stack: [1:fors_base, 2:h_msg, ...] -> unchanged.
-#define %fors_tree(c) {
-    dup2                                    ; [h_msg, base, h_msg, ...]
-    push 256 - (FORS_A * ($c + 1))          ; [sh, h_msg, base, h_msg, ...]
-    shr                                     ; [h_msg>>sh, base, h_msg, ...]
-    push FORS_IDX_MASK                      ; [0x3ff, h_msg>>sh, base, h_msg, ...]
-    and                                     ; [idx, base, h_msg, ...]
-    push $c << FORS_A                       ; [c<<10, idx, base, h_msg, ...]
-    or                                      ; [t, base, h_msg, ...]
-    %fors_tree_body($c, CD_SIG + SIG_FORS + (FORS_TREE_BYTES * $c))
+#define %fors_tree(c) {                     ; [base, h_msg]
+    dup2                                    ; [h_msg, base, h_msg]
+    push 256 - (FORS_A * ($c + 1))          ; [sh, h_msg, base, h_msg]
+    shr                                     ; [h_msg>>sh, base, h_msg]
+    push FORS_IDX_MASK                      ; [0x3ff, h_msg>>sh, base, h_msg]
+    and                                     ; [idx, base, h_msg]
+    push $c << FORS_A                       ; [c<<10, idx, base, h_msg]
+    or                                      ; [t, base, h_msg]
+    %fors_tree_body($c, CD_SIG + SIG_FORS + (FORS_TREE_BYTES * $c)) ; [base]
 }
 
 ;;; ----------------------------------------------------------------------------
@@ -832,52 +827,52 @@ ordered:                                    ; [left, right, t, ...]
 ;;; Single step of the shared 15-step WOTS fallthrough ladder.
 ;;; Stack: [v, ret_pc, ...] -> [v', ret_pc, ...]
 #define %wots_step(j) {
-    push $j                                 ; [j, v, ret_pc, ...]
-    push MEM_ADRS_W3_LO                     ; [0x29, j, v, ret_pc, ...]
-    mstore8                                 ; [v, ret_pc, ...]
-    push MEM_PAYLOAD_0                      ; [0x2a, v, ret_pc, ...]
-    mstore                                  ; [ret_pc, ...]
-    push HASH_LEN_STEP                      ; [0x3e, ret_pc, ...]
-    push 0                                  ; [0, 0x3e, ret_pc, ...]
-    keccak256                               ; [v', ret_pc, ...]
+    push $j                                 ; [j, v, ret_pc]
+    push MEM_ADRS_W3_LO                     ; [0x29, j, v, ret_pc]
+    mstore8                                 ; [v, ret_pc]
+    push MEM_PAYLOAD_0                      ; [0x2a, v, ret_pc]
+    mstore                                  ; [ret_pc]
+    push HASH_LEN_STEP                      ; [0x3e, ret_pc]
+    push 0                                  ; [0, 0x3e, ret_pc]
+    keccak256                               ; [v', ret_pc]
 }
 
 ;;; Call shared wots_chain for chain i, then store the finished chain end into MEM_LEAF_OUT + 20*i.
 ;;; From the SWAR split: d[2k] = byte(12 + k, hi) (at dup4), d[2k + 1] = byte(12 + k, lo) (at dup3).
 ;;; Stack: [lo, hi, ...] -> unchanged.
-#define %wots_even(i, k) {
-    push $i                                 ; [i, lo, hi, ...]
-    push MEM_ADRS_W2_LO                     ; [0x25, i, lo, hi, ...]
-    mstore8                                 ; [lo, hi, ...]
-    push @done                              ; [ret, lo, hi, ...]
-    push MEM_WOTS_BUF + (N * $i)            ; [src, ret, lo, hi, ...]
-    mload                                   ; [v, ret, lo, hi, ...]
-    dup4                                    ; [hi, v, ret, lo, hi, ...]
-    push WOTS_DIGIT_BYTE0 + $k              ; [12+k, hi, v, ret, lo, hi, ...]
-    byte                                    ; [d, v, ret, lo, hi, ...]
-    jump @wots_chain                        ; [d, v, ret, lo, hi, ...]
-done:                                       ; [v_end, lo, hi, ...]
-    push MEM_LEAF_OUT + (N * $i)            ; [out, v_end, lo, hi, ...]
-    mstore                                  ; [lo, hi, ...]
+#define %wots_even(i, k) {                  ; [lo, hi]
+    push $i                                 ; [i, lo, hi]
+    push MEM_ADRS_W2_LO                     ; [0x25, i, lo, hi]
+    mstore8                                 ; [lo, hi]
+    push @done                              ; [ret, lo, hi]
+    push MEM_WOTS_BUF + (N * $i)            ; [src, ret, lo, hi]
+    mload                                   ; [v, ret, lo, hi]
+    dup4                                    ; [hi, v, ret, lo, hi]
+    push WOTS_DIGIT_BYTE0 + $k              ; [12+k, hi, v, ret, lo, hi]
+    byte                                    ; [d, v, ret, lo, hi]
+    jump @wots_chain                        ; [d, v, ret, lo, hi]
+done:                                       ; [v_end, lo, hi]
+    push MEM_LEAF_OUT + (N * $i)            ; [out, v_end, lo, hi]
+    mstore                                  ; [lo, hi]
 }
 
-#define %wots_odd(i, k) {
-    push $i                                 ; [i, lo, hi, ...]
-    push MEM_ADRS_W2_LO                     ; [0x25, i, lo, hi, ...]
-    mstore8                                 ; [lo, hi, ...]
-    push @done                              ; [ret, lo, hi, ...]
-    push MEM_WOTS_BUF + (N * $i)            ; [src, ret, lo, hi, ...]
-    mload                                   ; [v, ret, lo, hi, ...]
-    dup3                                    ; [lo, v, ret, lo, hi, ...]
-    push WOTS_DIGIT_BYTE0 + $k              ; [12+k, lo, v, ret, lo, hi, ...]
-    byte                                    ; [d, v, ret, lo, hi, ...]
-    jump @wots_chain                        ; [d, v, ret, lo, hi, ...]
-done:                                       ; [v_end, lo, hi, ...]
-    push MEM_LEAF_OUT + (N * $i)            ; [out, v_end, lo, hi, ...]
-    mstore                                  ; [lo, hi, ...]
+#define %wots_odd(i, k) {                   ; [lo, hi]
+    push $i                                 ; [i, lo, hi]
+    push MEM_ADRS_W2_LO                     ; [0x25, i, lo, hi]
+    mstore8                                 ; [lo, hi]
+    push @done                              ; [ret, lo, hi]
+    push MEM_WOTS_BUF + (N * $i)            ; [src, ret, lo, hi]
+    mload                                   ; [v, ret, lo, hi]
+    dup3                                    ; [lo, v, ret, lo, hi]
+    push WOTS_DIGIT_BYTE0 + $k              ; [12+k, lo, v, ret, lo, hi]
+    byte                                    ; [d, v, ret, lo, hi]
+    jump @wots_chain                        ; [d, v, ret, lo, hi]
+done:                                       ; [v_end, lo, hi]
+    push MEM_LEAF_OUT + (N * $i)            ; [out, v_end, lo, hi]
+    mstore                                  ; [lo, hi]
 }
 
-#define %wots_pair(k) {
-    %wots_even(2 * $k, $k)
-    %wots_odd(2*$k + 1, $k)
+#define %wots_pair(k) {                     ; [lo, hi]
+    %wots_even(2 * $k, $k)                  ; [lo, hi]
+    %wots_odd(2*$k + 1, $k)                 ; [lo, hi]
 }
