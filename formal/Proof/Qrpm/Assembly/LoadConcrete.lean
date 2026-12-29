@@ -1,6 +1,8 @@
 module
 
 public import Proof.Qrpm.Assembly.GraphLabels
+public import Proof.Qrpm.Assembly.Loaded
+public import Proof.Quantum.Curves.Root
 
 @[expose] public section
 
@@ -21,7 +23,7 @@ transformed permutation, a root that depends on all coordinates `(h, k, k', π)`
   `freeze_test_le` bounds its weighted frozen average by the fresh average over `(k, k')`; no
   independence under the mask is asserted. With `y` before the fresh `(π, k, k')`, the fixed-root
   bound `avg_not_hStatic18_selfLoad36_le` applies (`frozen_irregular_le`).
-* `irregular_le`: the irregular mass is at most `2^-358 + 2^-128 + 2^-96 + 2^-256 ≤ 2^-79 + 2^-240`.
+* `irregular_le`: the irregular mass is at most `2^-358 + 2^-128 + 2^-96 + 2^-256 ≤ 2^-95 + 2^-240`.
 * `events_le_loaded`, `event_bound`, `bound_of_masked`: the event bound through `Load.loaded` and
   `Load.masked`, the mask of the game reduction paid separately by `mask_cost`.
 -/
@@ -129,50 +131,18 @@ theorem frozen_irregular_le (w : Word × Table) :
         avg_not_hStatic18_selfLoad36_le hP (hR y) k
 
 /-- **The irregular mass**: the mask failure plus the fixed-root failure,
-`2^-358 + 2^-128 + 2^-96 + 2^-256 ≤ 2^-79 + 2^-240`. -/
+`2^-358 + 2^-128 + 2^-96 + 2^-256 ≤ 2^-95 + 2^-240`. -/
 theorem irregular_le :
-    avg (fun θ : Sample ↦ flag (¬regular p θ)) ≤ ((2 : ℝ≥0∞)^79)⁻¹ + ((2 : ℝ≥0∞)^240)⁻¹ := by
+    avg (fun θ : Sample ↦ flag (¬regular p θ)) ≤ ((2 : ℝ≥0∞)^95)⁻¹ + ((2 : ℝ≥0∞)^240)⁻¹ := by
   have e {a b : ℕ} (h : b ≤ a) : ((2 : ℝ≥0∞) ^ a)⁻¹ ≤ ((2 : ℝ≥0∞) ^ b)⁻¹ :=
     ENNReal.inv_le_inv.mpr (pow_le_pow_right₀ one_le_two h)
-  refine le_trans ?_ ((show ((2 : ℝ≥0∞) ^ 82)⁻¹ + (2 ^ 82)⁻¹ + (2 ^ 81)⁻¹ + (2 ^ 80)⁻¹ ≤
-    (2 ^ 79)⁻¹ by ennreal_num).trans le_self_add)
+  refine le_trans ?_ ((show ((2 : ℝ≥0∞) ^ 98)⁻¹ + (2 ^ 96)⁻¹ + (2 ^ 98)⁻¹ + (2 ^ 97)⁻¹ ≤
+    (2 ^ 95)⁻¹ by ennreal_num).trans le_self_add)
   rw [avg_prod]
   exact avg_le fun w ↦ (frozen_le p w (fun θ ↦ flag (¬regular p θ)) fun _ ↦ flag_le_one _).trans
     (add_le_add ((frozen_irregular_le p w).trans (add_le_add (add_le_add (e (by norm_num))
       (e (by norm_num))) (e (by norm_num)))) (e (by norm_num)))
 
-theorem events_le_loaded (a : Adversary Ports) :
-    qrpmEvents p a ≤ loaded p a + (((2 : ℝ≥0∞)^79)⁻¹ + ((2 : ℝ≥0∞)^240)⁻¹) := by
-  rw [events_eq]
-  refine le_trans ?_ (add_le_add le_rfl (irregular_le p))
-  rw [loaded, ← avg_add]
-  refine avg_mono fun θ ↦ ?_
-  by_cases h : regular p θ
-  · simp [h]
-  simpa only [flag_false h, zero_mul, zero_add, flag_true h] using mass_le p a θ
-
-theorem event_bound (h : ∀ q ≤ 2 ^ 65, ∀ a : Adversary Ports, Bounded a q p.limit →
-    loaded p a ≤ Curves.beforeStatic (Curves.Qrpm.budget p q) ((2 ^ 49)⁻¹)) : RpmEventBound p := by
-  intro q hq a ha
-  refine (events_le_loaded p a).trans ((add_le_add (h q hq a ha) le_rfl).trans ?_)
-  unfold Curves.beforeStatic
-  rw [add_assoc]
-  exact add_le_add le_rfl (by ennreal_num)
-
-/-- After masking, the remaining event estimate may use a completely
-independent array of structural rate outputs. -/
-theorem bound_of_masked (M : Word × Table → @Mat p.params)
-    (h : ∀ q ≤ 2 ^ 65, ∀ a : Adversary Ports, Bounded a q p.limit →
-      (avg fun w ↦ masked p a w (M w)) ≤ Curves.beforeStatic (Curves.Qrpm.budget p q) ((2 ^ 50)⁻¹)) :
-    RpmEventBound p := by
-  apply event_bound
-  intro q hq a ha
-  refine (loaded_le p a M).trans ((add_le_add (h q hq a ha) (avg_le fun w ↦ mask_cost p (M w))).trans ?_)
-  unfold Curves.beforeStatic
-  rw [add_assoc]
-  refine add_le_add le_rfl (le_trans (add_le_add le_rfl
-    (show ((2 : ℝ≥0∞) ^ 358)⁻¹ ≤ (2 ^ 50)⁻¹ by gcongr <;> norm_num)) ?_)
-  ennreal_num
 
 end leanSphincs.QuantumGame.Qrpm.Load
 

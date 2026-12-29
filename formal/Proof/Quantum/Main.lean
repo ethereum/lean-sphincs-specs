@@ -2,17 +2,19 @@ module
 
 public import Model.Quantum.SufCma
 public import Scheme.Spec
-import Proof.Quantum.Multi.Padding
-import Proof.Quantum.Results.ModelBridge
-import Proof.Quantum.Results.ParallelQrpm
 import Proof.Quantum.Results.MultiQrpm
+import Proof.Quantum.Results.WideQrpm
 
 /-!
 # Coherent permutation bounds for the scheme
 
-The model counts only successful runs within the specified budgets. Transport their mass to
-one of the two coherent experiments before applying either the polynomial estimate or its
-sharper work threshold. The one-key case uses the tighter single-key estimate.
+The model counts only successful runs within the specified depth and budgets. Transport their mass
+to the wide game, whose rounds have any width; stop it at `d` rounds and `W` slots and at the
+signing caps; and widen each coherent round of `w` slots into one direct round of `2 w` slots
+(`ModelBridge.advantage_le_wide`, `ModelBridge.advantage_le_wide_many`, which also pads to `2^40`
+users). The direct wide game is bounded with the depth rows at `√(d W)` and the work rows at `W`
+(`Parallel.Qrpm.wide_sampledWin_le`, `Multi.Qrpm.secure`). Then apply either the polynomial
+estimate or the half bound below the table's work threshold.
 -/
 
 @[expose] public section
@@ -22,86 +24,100 @@ namespace leanSphincs.Proof.Quantum
 open QuantumGame QuantumEstimates
 open scoped ENNReal
 
-private theorem single (p : Spec.Profile) (P q : ℕ) {b : ℝ≥0∞}
-    (h : ∀ a : Parallel.Adversary P Parallel.RpmC, Parallel.rpmChoiceWinWithin p q p.limit a ≤ b) :
-    Model.Quantum.StronglyUnforgeable (Spec.scheme p) 1 P p.limit {.direct} q b := by
+private theorem wideSingle (p : Spec.Profile) (d W : ℕ) {b : ℝ≥0∞}
+    (h : Parallel.Qrpm.wideCurve p d (2 * W) ≤ b) :
+    Model.Quantum.StronglyUnforgeable (Spec.scheme p) 1 d p.limit p.limit {.direct} W b := by
   intro n hn hu
   obtain rfl := Nat.le_antisymm hu hn
   intro a
-  rw [ModelBridge.advantage_one]
-  exact h _
+  exact (advantage_le_wideCurve p d W a).trans h
 
-private theorem many (p : Spec.Profile) (P q : ℕ) {b : ℝ≥0∞}
-    (h : ∀ a : Multi.Adversary (2^40) P Parallel.CoherentPermutationPorts,
-      Multi.rpmChoiceWinWithin p q q p.limit a ≤ b) :
-    Model.Quantum.StronglyUnforgeable (Spec.scheme p) (2^40) P p.limit {.direct, .sign} q b := by
+private theorem wideMany (p : Spec.Profile) (d W B : ℕ) (hB : B ≤ 2^40 * p.limit) {b : ℝ≥0∞}
+    (h : Multi.Qrpm.wcurve p (2^40) B d (2 * W) ≤ b) :
+    Model.Quantum.StronglyUnforgeable (Spec.scheme p) (2^40) d p.limit B {.direct} W b := by
   intro n _ hu a
-  refine (ModelBridge.advantage_le p p.limit q a).trans ?_
-  obtain ⟨padded, he⟩ := Multi.rpmChoiceWinWithin_pad p q q p.limit hu (ModelBridge.translate a)
-  exact he.le.trans (h padded)
+  exact (advantage_le_wcurve p d W B hB hu a).trans h
 
-theorem qrpmUnforgeabilityStandard_proof (P q : ℕ) :
+theorem qrpmUnforgeabilityStandard_proof (W d : ℕ) :
     Model.Quantum.StronglyUnforgeable (Spec.scheme .standard)
-      (maxUsers := 1) (width := P) (maxSignings := 130_687)
-      (countingMode := {.direct}) (q := q)
-      (((5400 * P * q ^ 2 + 3456 * P * q * 2 ^ 20 : ℕ) : ℝ≥0∞) / 2 ^ 160 + 3 / 2 ^ 56) ∧
-    (q ≤ 2 ^ 40 → P * q ≤ 2 ^ 108 →
+      (maxUsers := 1) (depth := d) (maxSignings := 130_687) (maxTotalSignings := 130_687)
+      (countingMode := {.direct}) (q := W)
+      (((5400 * W * d + 3456 * W * 2 ^ 20 : ℕ) : ℝ≥0∞) / 2 ^ 160 + 3 / 2 ^ 78) ∧
+    (d ≤ 2 ^ 40 → W ≤ 2 ^ 108 →
       Model.Quantum.StronglyUnforgeable (Spec.scheme .standard)
-        (maxUsers := 1) (width := P) (maxSignings := 130_687)
-        (countingMode := {.direct}) (q := q) (1 / 2)) := by
+        (maxUsers := 1) (depth := d) (maxSignings := 130_687) (maxTotalSignings := 130_687)
+        (countingMode := {.direct}) (q := W) (1 / 2)) := by
   constructor
-  · simp only [Nat.cast_add, Nat.cast_mul, Nat.cast_pow]
-    exact single .standard P q (parallelRpmChoiceWin_standard_closed P q)
-  · intro hq hw
+  · refine wideSingle .standard d W ((Parallel.Qrpm.wide_standard_closed d W).trans
+      (le_of_eq ?_))
+    push_cast
+    ring_nf
+  · intro hd hw
     rw [one_div]
-    exact single .standard P q (parallelRpmChoiceWin_depth40_half .standard P q hq hw)
+    exact wideSingle .standard d W (Parallel.Qrpm.wide_depth40_half_coherent .standard hd
+      (by simpa using hw))
 
-theorem qrpmUnforgeabilityAutomated_proof (P q : ℕ) :
+theorem qrpmUnforgeabilityAutomated_proof (W d : ℕ) :
     Model.Quantum.StronglyUnforgeable (Spec.scheme .automated)
-      (maxUsers := 1) (width := P) (maxSignings := 33_981_680)
-      (countingMode := {.direct}) (q := q)
-      (((7776 * P * q ^ 2 + 3456 * P * q : ℕ) : ℝ≥0∞) / 2 ^ 160 + 3 / 2 ^ 56) ∧
-    (q ≤ 2 ^ 40 → P * q ≤ 2 ^ 107 →
+      (maxUsers := 1) (depth := d) (maxSignings := 33_981_680) (maxTotalSignings := 33_981_680)
+      (countingMode := {.direct}) (q := W)
+      (((7776 * W * d + 3456 * W : ℕ) : ℝ≥0∞) / 2 ^ 160 + 3 / 2 ^ 68) ∧
+    (d ≤ 2 ^ 40 → W ≤ 2 ^ 107 →
       Model.Quantum.StronglyUnforgeable (Spec.scheme .automated)
-        (maxUsers := 1) (width := P) (maxSignings := 33_981_680)
-        (countingMode := {.direct}) (q := q) (1 / 2)) := by
+        (maxUsers := 1) (depth := d) (maxSignings := 33_981_680) (maxTotalSignings := 33_981_680)
+        (countingMode := {.direct}) (q := W) (1 / 2)) := by
   constructor
-  · push_cast
-    exact single .automated P q (parallelRpmChoiceWin_automated_closed P q)
-  · intro hq hw
+  · refine wideSingle .automated d W ((Parallel.Qrpm.wide_automated_closed d W).trans
+      (le_of_eq ?_))
+    push_cast
+    ring_nf
+  · intro hd hw
     rw [one_div]
-    exact single .automated P q (parallelRpmChoiceWin_depth40_half .automated P q hq hw)
+    exact wideSingle .automated d W (Parallel.Qrpm.wide_depth40_half_coherent .automated hd
+      (by simpa using hw))
 
-theorem multiUserQrpmUnforgeabilityStandard_proof (P q : ℕ) (hP : 1 ≤ P) :
+theorem multiUserQrpmUnforgeabilityStandard_proof (W d : ℕ) :
     Model.Quantum.StronglyUnforgeable (Spec.scheme .standard)
-      (maxUsers := 2 ^ 40) (width := P) (maxSignings := 130_687)
-      (countingMode := {.direct, .sign}) (q := q)
-      (((3_994_101_571 * P * q ^ 2 + 155_526 * P * q * 2 ^ 20 : ℕ) : ℝ≥0∞) / 2 ^ 160 + 1 / 2 ^ 12)
-    ∧
-    (q ≤ 2 ^ 40 → P * q ≤ 2 ^ 91 →
+      (maxUsers := 2 ^ 40) (depth := d)
+      (maxSignings := 130_687) (maxTotalSignings := 2 ^ 40 * 130_687)
+      (countingMode := {.direct}) (q := W)
+      (((683_341_369 * W * d + 138_246 * W * 2 ^ 20 : ℕ) : ℝ≥0∞) / 2 ^ 160 + 1 / 2 ^ 32) ∧
+    (d ≤ 2 ^ 40 → W ≤ 2 ^ 91 →
       Model.Quantum.StronglyUnforgeable (Spec.scheme .standard)
-        (maxUsers := 2 ^ 40) (width := P) (maxSignings := 130_687)
-        (countingMode := {.direct, .sign}) (q := q) (1 / 2)) := by
+        (maxUsers := 2 ^ 40) (depth := d)
+        (maxSignings := 130_687) (maxTotalSignings := 2 ^ 40 * 130_687)
+        (countingMode := {.direct}) (q := W) (1 / 2)) := by
   constructor
-  · exact many .standard P q (countedCoherent .standard P q hP)
-  · intro hq hw
-    exact many .standard P q (countedCoherent_half .standard P q hq hw)
+  · refine wideMany .standard d W (2 ^ 40 * 130_687) le_rfl
+      ((Multi.Qrpm.wseparate_closed .standard).trans (le_of_eq ?_))
+    unfold Multi.Qrpm.wseparateBound
+    simp only [Multi.Qrpm.separateCoeff, Multi.Qrpm.separateFloor, Stopped.limit]
+    push_cast
+    ring_nf
+  · intro hd hw
+    exact wideMany .standard d W (2 ^ 40 * 130_687) le_rfl
+      (Multi.Qrpm.wcurve_depth40_half_coherent_separate .standard le_rfl hd hw)
 
-theorem multiUserQrpmUnforgeabilityAutomated_proof (P q : ℕ) (hP : 1 ≤ P) :
+theorem multiUserQrpmUnforgeabilityAutomated_proof (W d : ℕ) :
     Model.Quantum.StronglyUnforgeable (Spec.scheme .automated)
-      (maxUsers := 2 ^ 40) (width := P) (maxSignings := 33_981_680)
-      (countingMode := {.direct, .sign}) (q := q)
-      (((69_235_372 * P * q ^ 2 + 155_526 * P * q : ℕ) : ℝ≥0∞) / 2 ^ 160 + 1 / 2 ^ 12)
-    ∧
-    (q ≤ 2 ^ 40 → P * q ≤ 2 ^ 94 →
+      (maxUsers := 2 ^ 40) (depth := d)
+      (maxSignings := 33_981_680) (maxTotalSignings := 2 ^ 40 * 33_981_680)
+      (countingMode := {.direct}) (q := W)
+      (((61_542_052 * W * d + 138_246 * W : ℕ) : ℝ≥0∞) / 2 ^ 160 + 1 / 2 ^ 36) ∧
+    (d ≤ 2 ^ 40 → W ≤ 2 ^ 94 →
       Model.Quantum.StronglyUnforgeable (Spec.scheme .automated)
-        (maxUsers := 2 ^ 40) (width := P) (maxSignings := 33_981_680)
-        (countingMode := {.direct, .sign}) (q := q) (1 / 2)) := by
+        (maxUsers := 2 ^ 40) (depth := d)
+        (maxSignings := 33_981_680) (maxTotalSignings := 2 ^ 40 * 33_981_680)
+        (countingMode := {.direct}) (q := W) (1 / 2)) := by
   constructor
-  · apply many .automated P q
-    simpa only [Multi.Qrpm.countedBound, Multi.Qrpm.countedCoeff, Stopped.limit, mul_one] using
-      countedCoherent .automated P q hP
-  · intro hq hw
-    exact many .automated P q (countedCoherent_half .automated P q hq hw)
+  · refine wideMany .automated d W (2 ^ 40 * 33_981_680) le_rfl
+      ((Multi.Qrpm.wseparate_closed .automated).trans (le_of_eq ?_))
+    unfold Multi.Qrpm.wseparateBound
+    simp only [Multi.Qrpm.separateCoeff, Multi.Qrpm.separateFloor, Stopped.limit]
+    push_cast
+    ring_nf
+  · intro hd hw
+    exact wideMany .automated d W (2 ^ 40 * 33_981_680) le_rfl
+      (Multi.Qrpm.wcurve_depth40_half_coherent_separate .automated le_rfl hd hw)
 
 end leanSphincs.Proof.Quantum

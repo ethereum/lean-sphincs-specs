@@ -6,6 +6,9 @@
 
 Checks:
 - formal/StatementsCheck.lean matches scripts/scheme.py;
+- formal/comparator.json matches the headline theorems in formal/AxiomsCheck.lean and formal/Challenge.lean;
+- formal/lakefile.toml and formal/**/*.lean do not enable debug.skipKernelTC;
+- formal/leanSphincs.lean imports every module under Model/, Scheme/, Statements/, and Proof/ (and formal/AxiomsCheck.lean imports leanSphincs);
 - evm/sphincs.py, evm/asm/main.eas, and evm/src/LeanSphincs.sol parameters match scripts/scheme.py;
 - evm/sphincs.py verifies the shared KAT vector in evm/test/LeanSphincs.t.sol;
 - `make -C evm check` passes (geas formatting, zero stack-comment warnings, bytecode/*.hex match asm/*.eas);
@@ -14,6 +17,7 @@ Checks:
 Does not run `lake build` or `forge test`.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -71,6 +75,93 @@ if "--write" in sys.argv:
 now = read("formal", "StatementsCheck.lean") if os.path.exists(os.path.join(ROOT, "formal", "StatementsCheck.lean")) else ""
 if now != statements:
     check(False, "formal/StatementsCheck.lean is stale: run `python3 scripts/check.py --write`")
+
+# ---------------------------------------------------------------- formal/comparator.json & Challenge.lean
+
+comp_cfg = json.loads(read("formal", "comparator.json"))
+comp_theorems = comp_cfg.get("theorem_names", [])
+axioms_src = read("formal", "AxiomsCheck.lean")
+headline_theorems = re.findall(r"^#print axioms (leanSphincs\.[A-Za-z0-9_]+)\s*$", axioms_src, re.M)
+check(comp_theorems == headline_theorems,
+      f"formal/comparator.json theorem_names ({comp_theorems}) do not match headline theorems in formal/AxiomsCheck.lean ({headline_theorems})")
+challenge_src = read("formal", "Challenge.lean")
+for thm in comp_theorems:
+    short = thm.removeprefix("leanSphincs.")
+    check(re.search(rf"^theorem\s+{re.escape(short)}\b", challenge_src, re.M) is not None,
+          f"formal/Challenge.lean is missing `theorem {short}` from formal/comparator.json")
+
+# Check that debug.skipKernelTC is not enabled in formal/lakefile.toml or any Lean source file.
+check("skipKernelTC" not in read("formal", "lakefile.toml"),
+      "formal/lakefile.toml mentions skipKernelTC")
+for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, "formal")):
+    dirnames[:] = [d for d in dirnames if d != ".lake"]
+    for fn in filenames:
+        if not fn.endswith(".lean"):
+            continue
+        rel = os.path.relpath(os.path.join(dirpath, fn), ROOT)
+        src = open(os.path.join(dirpath, fn)).read()
+        if rel in ("formal/StatementsCheck.lean", "formal/leanSphincs.lean"):
+            check(re.search(r"set_option\s+debug\.skipKernelTC\b", src) is None,
+                  f"{rel} sets debug.skipKernelTC")
+        else:
+            check("skipKernelTC" not in src, f"{rel} mentions skipKernelTC")
+
+# ---------------------------------------------------------------- formal/ import coverage (for AxiomsCheck)
+
+
+def strip_lean_comments(text):
+    out, i, n, depth = [], 0, len(text), 0
+    while i < n:
+        if depth == 0 and text[i:i + 2] == "--":
+            nl = text.find("\n", i)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+        elif text[i:i + 2] == "/-":
+            depth += 1
+            i += 2
+        elif depth > 0 and text[i:i + 2] == "-/":
+            depth -= 1
+            i += 2
+        else:
+            if depth == 0:
+                out.append(text[i])
+            elif text[i] == "\n":
+                out.append("\n")
+            i += 1
+    return "".join(out)
+
+
+FORMAL = os.path.join(ROOT, "formal")
+MODULE_ROOTS = ("Model", "Scheme", "Statements", "Proof")
+source_modules = set()
+for mod_root in MODULE_ROOTS:
+    for dirpath, _, filenames in os.walk(os.path.join(FORMAL, mod_root)):
+        for fn in filenames:
+            if fn.endswith(".lean"):
+                rel = os.path.relpath(os.path.join(dirpath, fn), FORMAL)
+                source_modules.add(rel[:-len(".lean")].replace(os.sep, "."))
+
+root_imports = set()
+for line in strip_lean_comments(read("formal", "leanSphincs.lean")).splitlines():
+    m = re.match(r"^\s*public\s+(?:meta\s+)?import\s+(?:all\s+)?([A-Za-z0-9_.]+)\s*$", line)
+    if m and m.group(1).split(".", 1)[0] in MODULE_ROOTS:
+        root_imports.add(m.group(1))
+
+missing_modules = sorted(source_modules - root_imports)
+extra_modules = sorted(root_imports - source_modules)
+check(not missing_modules,
+      "formal/leanSphincs.lean is missing imports (invisible to AxiomsCheck): " + ", ".join(missing_modules))
+check(not extra_modules,
+      "formal/leanSphincs.lean imports nonexistent modules: " + ", ".join(extra_modules))
+
+axioms_imports = {
+    m.group(1)
+    for line in strip_lean_comments(read("formal", "AxiomsCheck.lean")).splitlines()
+    if (m := re.match(r"^\s*(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?([A-Za-z0-9_.]+)\s*$", line))
+}
+check("leanSphincs" in axioms_imports, "formal/AxiomsCheck.lean does not import leanSphincs")
 
 # ---------------------------------------------------------------- evm/ parameters, KAT, assembly, bytecode & wrapper
 
@@ -134,4 +225,4 @@ check(m_hash is not None and m_hash.group(1).lower() == runtime_codehash,
 if errors:
     print("\n".join("DIFFERS: " + e for e in errors))
     sys.exit(1)
-print("ok: evm/ bytecode and wrapper match asm/, and formal/StatementsCheck.lean matches scripts/scheme.py")
+print("ok: evm/ bytecode and wrapper match asm/, formal/StatementsCheck.lean matches scripts/scheme.py, and formal/leanSphincs.lean imports every project module")

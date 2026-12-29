@@ -6,12 +6,16 @@ public import Proof.Quantum.Multi.Tiers
 @[expose] public section
 
 /-!
-# Counting signing requests together with coherent rounds
+# The polynomial envelope with a separate signing budget
 
-For a work budget `q`, the signer spends at most `q * fSign p` in amplitude, even when the
-number of requests exceeds the total allowed by the population table. For positive width this
-fits the same `q √P / 2^80` scale as the coherent layers. The resulting squared coefficient is
-rounded only once, up to the next integer.
+With the signing requests across all users capped at `2^40 * p.limit`, separately from the depth
+`q`, the coherent layers give an amplitude on the `q √P / 2^80` scale. The resulting squared
+coefficient is rounded only once, up to the next integer.
+
+`wseparateBound p d W` is the same envelope for a wide adversary with `d` rounds and `W` slots:
+`(separateCoeff p · d W + 138246 · W · L) / 2^160 + 2^-separateFloor`. The three rows of the amplitude are
+squared with the weights `3/8, 3/8, 1/4` (`sq_add_three_le_weighted`): the fixed row `2^20 wideFloor`
+(`2^-17` or `2^-19`) fills the additive `2^-separateFloor` (`2^-32` or `2^-36`) exactly, and the depth and work rows lose `8/3` instead of `3`.
 -/
 
 namespace leanSphincs.QuantumGame.Multi.Qrpm
@@ -19,13 +23,10 @@ namespace leanSphincs.QuantumGame.Multi.Qrpm
 open Spec Stopped Curves
 open scoped ENNReal
 
-/-- Integer ceiling of `3 (√2 a(d) + 2^80 fSign)²` at the largest tier. -/
-def countedCoeff : Profile → ℕ
-  | .standard => 3_994_101_571
-  | .automated => 69_235_372
-
-private theorem coeff_le (p : Profile) {d : ℝ≥0∞} (hd : d ≤ tierPrice p 3) :
-    3 * (coeffAt d * (2 : ℝ≥0∞) ^ (2⁻¹ : ℝ) + 2^80 * fSign p)^2 ≤ countedCoeff p := by
+private theorem coeffAt_le_tier (p : Profile) {d : ℝ≥0∞} (hd : d ≤ tierPrice p 3) :
+    coeffAt d * (2 : ℝ≥0∞) ^ (2⁻¹ : ℝ) ≤
+      (17 + (2^25)⁻¹ + 6 * ((if p = .standard then 1883716328813206 else 563321697999909 : ℕ) : ℝ≥0∞) / 10^12) *
+        (1414213562374 / 10^12) := by
   have hs : (2 : ℝ≥0∞) ^ (2⁻¹ : ℝ) ≤ 1414213562374 / 10^12 :=
     root_le_of_le_sq (by ennreal_num)
   let r : Profile → ℕ := fun p ↦ if p = .standard then 1883716328813206 else 563321697999909
@@ -40,66 +41,79 @@ private theorem coeff_le (p : Profile) {d : ℝ≥0∞} (hd : d ≤ tierPrice p 
       ennreal_num
   have hc : coeffAt d ≤ 17 + (2^25)⁻¹ + 6 * ((r p : ℝ≥0∞) / 10^12) :=
     (coeffAt_mono hd).trans (add_le_add le_rfl (mul_le_mul' le_rfl hr))
-  calc _ ≤ 3 * ((17 + (2^25)⁻¹ + 6 * ((r p : ℝ≥0∞) / 10^12)) * (1414213562374 / 10^12) +
-        2^80 * fSign p)^2 := by gcongr
+  rw [mul_div_assoc]
+  exact mul_le_mul' hc hs
+
+/-- Integer ceiling of `8/3 (√2 a(d))²` at the largest tier, when `B ≤ n * p.limit` so
+`extraFee = 0`. -/
+def separateCoeff : Profile → ℕ
+  | .standard => 683_341_369
+  | .automated => 61_542_052
+
+private theorem separate_coeff_le (p : Profile) {d : ℝ≥0∞} (hd : d ≤ tierPrice p 3) :
+    8 * (coeffAt d * (2 : ℝ≥0∞) ^ (2⁻¹ : ℝ))^2 ≤ 3 * separateCoeff p := by
+  calc _ ≤ 8 * ((17 + (2^25)⁻¹ + 6 * ((if p = .standard then 1883716328813206 else 563321697999909 : ℕ) : ℝ≥0∞) / 10^12) *
+        (1414213562374 / 10^12))^2 :=
+        mul_le_mul' le_rfl (pow_le_pow_left' (coeffAt_le_tier p hd) 2)
     _ ≤ _ := by
-      cases p <;> simp only [r, fSign, countedCoeff, limit,
-        reduceCtorEq, ↓reduceIte] <;> ennreal_num
+      cases p <;> simp only [separateCoeff, reduceCtorEq, ↓reduceIte] <;> ennreal_num
 
-/-- The polynomial envelope for the combined counting mode. -/
-noncomputable def countedBound (p : Profile) (P q : ℕ) : ℝ≥0∞ :=
-  ((countedCoeff p * P * q^2 + 155526 * P * q * limit p : ℕ) : ℝ≥0∞) / 2^160 + 1 / 2^12
+/-! ## Rounds of any width -/
 
-/-- Crossing either the signing-room or the physical-work ceiling makes the polynomial trivial. -/
-theorem counted_one (p : Profile) {P q : ℕ} (hP : 1 ≤ P)
-    (h : 2^67 < q ∨ 2 * P * q > 2^151) : 1 ≤ countedBound p P q := by
-  have hc : 2^26 ≤ countedCoeff p := by cases p <;> decide
-  have hu : 2^160 ≤ countedCoeff p * P * q^2 := by
-    rcases h with hq | hw
-    · calc (2 : ℕ)^160 = 2^26 * 1 * (2^67)^2 := by norm_num
-        _ ≤ _ := by gcongr
-    · have hq : 1 ≤ q := Nat.pos_of_ne_zero fun hz ↦ by simp [hz] at hw
-      have hpq : 2^150 ≤ P*q := by rw [Nat.mul_assoc] at hw; omega
-      calc (2 : ℕ)^160 = 2^10 * 2^150 * 1 := by norm_num
-        _ ≤ countedCoeff p * (P*q) * q := Nat.mul_le_mul
-          (Nat.mul_le_mul (by omega) hpq) hq
-        _ = _ := by ring
-  unfold countedBound
+/-- The additive term `4 · 2^40 · wideFloor²` of the envelope: `2^-32` (standard) or `2^-36`
+(automated). -/
+def separateFloor : Profile → ℕ
+  | .standard => 32
+  | .automated => 36
+
+/-- The polynomial envelope for `d` rounds and `W` coherent slots (`2 W` direct slots) with the
+signing requests capped separately at `2^40 * p.limit`. -/
+noncomputable def wseparateBound (p : Profile) (d W : ℕ) : ℝ≥0∞ :=
+  ((separateCoeff p * d * W + 138246 * W * limit p : ℕ) : ℝ≥0∞) / 2^160 + 1 / 2^separateFloor p
+
+/-- Crossing the physical-work ceiling makes the envelope trivial. -/
+theorem wseparate_one (p : Profile) {d W : ℕ} (hw : 2 * W > 2^151) :
+    1 ≤ wseparateBound p d W := by
+  have hu : 2^160 ≤ 138246 * W * limit p := by
+    calc (2 : ℕ)^160 ≤ 138246 * 2^150 * 1 := by norm_num
+      _ ≤ 138246 * W * limit p := Nat.mul_le_mul (by omega) (one_le_limit p)
+  unfold wseparateBound
   refine le_trans ?_ le_self_add
   rw [ENNReal.le_div_iff_mul_le (Or.inl (by positivity)) (Or.inl (by finiteness)), one_mul]
-  exact_mod_cast hu.trans (Nat.le_add_right _ _)
+  exact_mod_cast hu.trans (Nat.le_add_left _ _)
 
-/-- The unexpanded estimate pays for at most `q` rounds and at most `q` signatures. -/
-theorem counted_poly (p : Profile) {P q : ℕ} (hP : 1 ≤ P) {d : ℝ≥0∞}
-    (hd : d ≤ tierPrice p 3) :
-    (ampAt p (2^40) (2*P) q d + q * fSign p)^2 ≤ countedBound p P q := by
-  let r := (P : ℝ≥0∞) ^ (2⁻¹ : ℝ)
-  let a := coeffAt d * (2 : ℝ≥0∞) ^ (2⁻¹ : ℝ) + 2^80 * fSign p
-  have hqr : (q : ℝ≥0∞) * fSign p ≤ q * fSign p * r := le_mul_of_one_le_right' (one_le_root hP)
-  have he : (2 : ℝ≥0∞)^80 * (2^80)⁻¹ = 1 := ENNReal.mul_inv_cancel (by positivity) (by finiteness)
-  have h : ampAt p (2^40) (2*P) q d + q * fSign p ≤ a * q * r / 2^80 +
-      161 * (((2 * P * q * limit p : ℕ) : ℝ≥0∞) * (2^160)⁻¹) ^ (2⁻¹ : ℝ) +
-      ((2^40 : ℕ) : ℝ≥0∞) ^ (2⁻¹ : ℝ) * (2^27)⁻¹ := by
-    refine (add_le_add le_rfl hqr).trans_eq ?_
-    unfold ampAt a r
-    rw [Nat.cast_mul 2 P, Nat.cast_ofNat, root_mul 2 (P : ℝ≥0∞),
-      ← mul_one ((q : ℝ≥0∞) * fSign p * _), ← he]
-    simp only [div_eq_mul_inv]
+/-- The unexpanded estimate for `B ≤ 2^40 * p.limit` (`extraFee = 0`), for `d` rounds and `2 W`
+slots. -/
+theorem wseparate_poly (p : Profile) {d W : ℕ} {x : ℝ≥0∞} (hx : x ≤ tierPrice p 3) :
+    ampAt2 p (2^40) (d * (2 * W)) 1 (2 * W) 1 x ^ 2 ≤ wseparateBound p d W := by
+  let r := ((d * W : ℕ) : ℝ≥0∞) ^ (2⁻¹ : ℝ)
+  let a := coeffAt x * (2 : ℝ≥0∞) ^ (2⁻¹ : ℝ)
+  have h : ampAt2 p (2^40) (d * (2 * W)) 1 (2 * W) 1 x = a * r / 2^80 +
+      161 * (((2 * W * 1 * limit p : ℕ) : ℝ≥0∞) * (2^160)⁻¹) ^ (2⁻¹ : ℝ) +
+      ((2^40 : ℕ) : ℝ≥0∞) ^ (2⁻¹ : ℝ) * wideFloor p := by
+    unfold ampAt2 a r
+    rw [show d * (2 * W) = 2 * (d * W) by ring, Nat.cast_mul 2 (d * W), Nat.cast_two,
+      root_mul 2 _]
+    simp only [div_eq_mul_inv, Nat.cast_one]
     ring
-  refine (pow_le_pow_left' h 2).trans ((Multi.Tables.sq_add_three_le ..).trans ?_)
-  unfold countedBound
+  rw [h]
+  unfold wseparateBound
   rw [Nat.cast_add, ENNReal.add_div]
-  refine add_le_add (add_le_add ?_ ?_) ?_
-  · rw [div_eq_mul_inv, mul_pow, mul_pow, mul_pow, show r^2 = P from Grades.sq_rpow_inv_two _,
-      ← ENNReal.inv_pow, ← pow_mul, show 80 * 2 = 160 from rfl]
-    calc _ = 3 * a^2 * (P * (q : ℝ≥0∞)^2 * (2^160)⁻¹) := by ring
-      _ ≤ countedCoeff p * (P * (q : ℝ≥0∞)^2 * (2^160)⁻¹) := mul_le_mul' (coeff_le p hd) le_rfl
+  refine Multi.Tables.sq_add_three_le_weighted ?_ ?_ ?_
+  · rw [div_eq_mul_inv, mul_pow, mul_pow, show r^2 = ((d * W : ℕ) : ℝ≥0∞) from
+      Grades.sq_rpow_inv_two _, ← ENNReal.inv_pow, ← pow_mul, show 80 * 2 = 160 from rfl]
+    calc _ = 8 * a^2 * (((d * W : ℕ) : ℝ≥0∞) * (2^160)⁻¹) := by ring
+      _ ≤ 3 * separateCoeff p * (((d * W : ℕ) : ℝ≥0∞) * (2^160)⁻¹) :=
+        mul_le_mul' (separate_coeff_le p hx) le_rfl
       _ = _ := by push_cast; simp only [div_eq_mul_inv]; ring
   · rw [mul_pow, Grades.sq_rpow_inv_two]
     push_cast
     simp only [div_eq_mul_inv]
-    exact le_of_eq (by ring)
+    calc _ = 414736 * ((W : ℝ≥0∞) * (limit p : ℝ≥0∞) * (2^160)⁻¹) := by ring
+      _ ≤ 414738 * ((W : ℝ≥0∞) * (limit p : ℝ≥0∞) * (2^160)⁻¹) :=
+        mul_le_mul' (by norm_num) le_rfl
+      _ = _ := by ring
   · rw [mul_pow, Grades.sq_rpow_inv_two]
-    ennreal_num
+    cases p <;> simp only [wideFloor, separateFloor] <;> ennreal_num
 
 end leanSphincs.QuantumGame.Multi.Qrpm

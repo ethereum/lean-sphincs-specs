@@ -3,7 +3,7 @@ module
 public import Proof.Qrpm.Assembly.CoreSim
 public import Proof.Qrpm.Assembly.CoreHonest
 public import Proof.Qrpm.Assembly.CoreEqual
-public import Proof.Qrpm.Assembly.Reduction
+public import Proof.Quantum.Choice.Public
 
 @[expose] public section
 
@@ -41,10 +41,9 @@ variable {M : Type} [Fintype M] [DecidableEq M]
 def toKeccak (φ : Equiv.Perm (X × Z)) : Permutation := keccakStateEquiv.permCongr.symm φ
 
 theorem rpmAction_toKeccak (φ : Equiv.Perm (X × Z)) : rpmAction (toKeccak φ) = rpmAct φ := by
-  have h : keccakStateEquiv.symm.trans ((toKeccak φ).trans keccakStateEquiv) = φ := by
-    rw [toKeccak]
-    exact keccakStateEquiv.permCongr.apply_symm_apply φ
-  rw [rpmAction, h]
+  have h : keccakStateEquiv.symm.trans ((toKeccak φ).trans keccakStateEquiv) = φ :=
+    Equiv.ext fun x => by simp [toKeccak]
+  exact congrArg rpmAct h
 
 /-- One permutation call of `toKeccak (spongePerm t π)` by reads. -/
 noncomputable def keccakRead (π : Equiv.Perm (X × Z)) (B : QReg) (s : KeccakState) :
@@ -127,20 +126,6 @@ theorem avg_evalDist₂_spongeFnReadRuntime {A B : QReg} {α : Type} (W₀ : Hw 
 
 end generic
 
-/-- **The stopped QRPM game is runtime 1**, exactly, for every adversary. -/
-theorem stoppedWin_eq_runtime1 (m₀ : M) (b : Adversary Ports) :
-    stoppedWin p b = avg fun P : Word ↦ avg fun T : Table ↦ avg fun R : Bases ↦
-      avg fun π : Equiv.Perm (X × Z) ↦ (letI : MeasurableSpace (Output × Bool) := ⊤
-        (spongeHardwiredReadRuntime X Z (hwEmpty X Z) m₀).evalDist₂ .instruments
-          (readGame p P T R π b) (SubState.basis ()) {x | x.2 = true ∧ fresh x.1}) := by
-  unfold stoppedWin announced
-  refine avg_congr fun P ↦ avg_congr fun T ↦ ?_
-  rw [avg_comm]
-  refine avg_congr fun R ↦ ?_
-  rw [avg_perm_spongePerm keccakStateEquiv, avg_comm]
-  refine avg_congr fun π ↦ ?_
-  rw [← avg_evalDist₂_spongeFnReadRuntime]
-  exact avg_congr fun t ↦ win_eq_readGame_hw p P T R π t (hwEmpty X Z) m₀ b
 
 /-- **The hardwiring interface.** Runtime 1 with any hardwired cells `W₀` runs the read game with
 the average, over uniform functions `t`, of the actual game at `overwrite W₀ t` (uniform functions

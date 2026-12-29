@@ -26,8 +26,8 @@ We state the game without explicitly formalizing proof-of-seed or arguments of k
 this formalization is about our signature scheme being prepared for the future and not about any choice
 of proof-of-seed implementation.
 
-Compared to SUF-CMA (`Model/SufCma.lean`), which guarantees unforgeability only up to a fixed signing limit
-(a bound on `QueryKind.signTarget`), seed-recovery resistance also holds even without a fixed signing cap.
+SUF-CMA (`Model/SufCma.lean`) bounds `QueryKind.targetSigningRequests`. Seed-recovery resistance
+also holds without a fixed signing cap.
 
 ## External dependencies
 
@@ -68,7 +68,7 @@ noncomputable def seedRecoveryGame [DecidableEq PublicKey]
     withQueryCost permutationCallCost (scheme.generateKeys seed)
   -- run the adversary on the public key, with access to coins, `π`, `π⁻¹` and the signing oracle
   -- of the one user, starting from an empty transcript and zero counts; it returns a candidate
-  -- seed, and the oracles leave the signing transcript (unused here) and the counts `sign`,
+  -- seed, and the oracles leave the signing transcript (unused here) and the counts `signingRequests`,
   -- `direct` and `signer`
   let (candidate, _log, counts) ←
     (simulateQ (countedOracles scheme fun _ : Fin 1 ↦ secretKey) (adversary publicKey)).run ([], 0)
@@ -80,8 +80,10 @@ noncomputable def seedRecoveryGame [DecidableEq PublicKey]
   return (decide (derivedKey = publicKey),
     counts + QueryCounts.single .keygen keygenCalls + QueryCounts.single .verifier verifyCalls)
 
-/-- The probability that the adversary wins the seed-recovery game with work at most `q` in the
-counting mode `countingMode`, over the seed, the adversary's coins and the random permutation. -/
+/-- The advantage in the random permutation model (RPM): the probability that the adversary wins the
+seed-recovery game with work at most `q` in the counting mode `countingMode`. The probability is
+over the seed, the adversary's coins and the choice of a uniformly random `π`, which the adversary
+does not know in advance. -/
 noncomputable def seedRecoveryAdvantage [DecidableEq PublicKey]
     (scheme : SignatureScheme Seed PublicKey SecretKey Message Signature)
     (countingMode : Finset QueryKind) (q : ℕ)
@@ -89,11 +91,15 @@ noncomputable def seedRecoveryAdvantage [DecidableEq PublicKey]
   Pr{let ⟨recovered, counts⟩ ← runWithRandomPermutation (seedRecoveryGame scheme adversary)}[
     recovered = true ∧ counts.work countingMode ≤ q]
 
-/-- `securityBits` bits of seed-recovery resistance under chosen-message attacks in the counting
-mode `countingMode`, with no limit on signing requests: for every adversary and every `q ≥ 1`, the
-probability that the adversary wins the seed-recovery game with work at most `q` in
-`countingMode` is at most `q · 2^-securityBits`. Work of a kind outside `countingMode` is not
-charged to `q`. -/
+/-- `securityBits` bits of seed-recovery resistance under chosen-message attacks in the random
+permutation model (RPM), in the counting mode `countingMode`, with no limit on signing requests: for
+every adversary and every `q ≥ 1`, the probability that the adversary wins the seed-recovery game
+with work at most `q` in `countingMode` is at most `q · 2^-securityBits`. Work of a kind outside
+`countingMode` is not charged to `q`.
+
+This is the notion in the RPM, not one for a fixed `π`: the probability is also over the choice of a
+uniformly random `π` (`seedRecoveryAdvantage`), and the adversary's work is measured in what the
+game counts, so its own computation is not bounded. -/
 def SeedRecoveryResistant [DecidableEq PublicKey]
     (scheme : SignatureScheme Seed PublicKey SecretKey Message Signature)
     (countingMode : Finset QueryKind) (securityBits : ℕ) : Prop :=

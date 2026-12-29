@@ -1,14 +1,15 @@
 module
 
 public import Proof.Quantum.Results.Pack
-import Proof.Spec.LiftSpec
+import Proof.Spec.LiftCount
 import QuantumFoundations.SubInstrument.Relabel
 
 /-! # Honest calls at a fixed permutation
 
 A classical permutation call returns its answer without changing the held register. If
 answering all permutation queries leaves a pure classical computation, its quantum execution
-therefore returns that same value, even when the held register is entangled.
+therefore returns that same value, even when the held register is entangled. Counting the calls
+of `π` leaves the value unchanged.
 -/
 
 @[expose] public section
@@ -22,14 +23,14 @@ private def answer (σ : Equiv.Perm Model.KeccakState) :
   | .forward x => σ x
   | .inverse y => σ.symm y
 
-private theorem run_call (P : ℕ) (σ : Equiv.Perm Model.KeccakState)
+private theorem run_call (σ : Equiv.Perm Model.KeccakState)
     (q : Model.PermutationQuery Model.KeccakState) {B : QReg} :
-    (permutationRuntime P σ).run₂ .instruments (callClassical (B := B) q) =
+    (permutationRuntime σ).run₂ .instruments (callClassical (B := B) q) =
       SubInstrument.pure (answer σ q) := by
-  have step : (permutationRuntime P σ).step (.inr q) =
+  have step : (permutationRuntime σ).step (.inr q) =
       (SubInstrument.pure (answer σ q) : SubInstrument Unit Unit Model.KeccakState).frame Unit := by
     cases q <;> rfl
-  have call : (permutationRuntime P σ).queryStep (A := B) (.inr q) B (Equiv.punitProd B).symm =
+  have call : (permutationRuntime σ).queryStep (A := B) (.inr q) B (Equiv.punitProd B).symm =
       ((SubInstrument.relabel (Equiv.punitProd B).symm).frame Unit).bind fun _ ↦
         SubInstrument.pure (answer σ q) := by
     erw [QuantumRuntime.queryStep, step]
@@ -49,10 +50,10 @@ private theorem run_call (P : ℕ) (σ : Equiv.Perm Model.KeccakState)
     SubInstrument.pure_bind (answer σ q), QuantumRuntime.run₂_act_bind,
     ← SubInstrument.bind_assoc, cancel, SubInstrument.pure_bind, QuantumRuntime.run₂_pure]
 
-private theorem run_deterministic (P : ℕ) (σ : Equiv.Perm Model.KeccakState) {α : Type}
+private theorem run_deterministic (σ : Equiv.Perm Model.KeccakState) {α : Type}
     (x : OracleComp Model.RandomPermutationOracles α) {y : α}
     (h : simulateQ (Model.permutationImpl σ) x = pure y) {B : QReg} :
-    (permutationRuntime P σ).run₂ .instruments (runClassical (B := B) x) =
+    (permutationRuntime σ).run₂ .instruments (runClassical (B := B) x) =
       SubInstrument.pure (deterministic σ x) := by
   rw [deterministic, h, evalWithAnswerFn_pure]
   induction x using OracleComp.inductionOn with
@@ -68,29 +69,54 @@ private theorem run_deterministic (P : ℕ) (σ : Equiv.Perm Model.KeccakState) 
       have ha : Model.permutationImpl σ (.inr q) = pure (answer σ q) := by cases q <;> rfl
       rw [ha, pure_bind] at h
       rw [runClassical, simulateQ_bind, simulateQ_spec_query]
-      change (permutationRuntime P σ).run₂ .instruments
+      change (permutationRuntime σ).run₂ .instruments
         ((callClassical (B := B) q).bind fun a ↦ runClassical (k a)) = _
       rw [QuantumRuntime.run₂_bind, run_call, SubInstrument.pure_bind]
       exact ih _ h
 
-theorem run_generate (P : ℕ) (σ : Equiv.Perm Model.KeccakState) (p : Spec.Profile) (s : Seed)
+/-- Evaluating with the permutation commutes with a map of the result. -/
+private theorem deterministic_map (σ : Equiv.Perm Model.KeccakState) {α β : Type} (f : α → β)
+    (x : OracleComp Model.RandomPermutationOracles α) :
+    deterministic σ (f <$> x) = f (deterministic σ x) := by
+  rw [deterministic, simulateQ_map, map_eq_bind_pure_comp, evalWithAnswerFn_bind]
+  rfl
+
+/-- The value of a computation with its counted calls is the value of the computation. -/
+theorem deterministic_withQueryCost (σ : Equiv.Perm Model.KeccakState) {α : Type}
+    (x : OracleComp Model.RandomPermutationOracles α) :
+    deterministic σ (Model.withQueryCost Model.permutationCallCost x) =
+      (deterministic σ x, (deterministic σ (Model.withQueryCost Model.permutationCallCost x)).2) := by
+  refine Prod.ext ?_ rfl
+  rw [← deterministic_map σ Prod.fst, Signing.fst_map_withQueryCost]
+
+theorem run_generate_cost (σ : Equiv.Perm Model.KeccakState) (p : Spec.Profile) (s : Seed)
     {B : QReg} :
-    (permutationRuntime P σ).run₂ .instruments
-        (runClassical (B := B) ((Spec.scheme p).generateKeys s)) =
-      SubInstrument.pure (deterministic σ ((Spec.scheme p).generateKeys s)) :=
-  run_deterministic P σ _ (Spec.simulateQ_keygen σ s.toList p.b)
+    (permutationRuntime σ).run₂ .instruments (runClassical (B := B)
+        (Model.withQueryCost Model.permutationCallCost ((Spec.scheme p).generateKeys s))) =
+      SubInstrument.pure (deterministic σ ((Spec.scheme p).generateKeys s),
+        (deterministic σ (Model.withQueryCost Model.permutationCallCost
+          ((Spec.scheme p).generateKeys s))).2) :=
+  (run_deterministic σ _ (Spec.simulateQ_keygen_cost σ s.toList p.b)).trans
+    (congrArg _ (deterministic_withQueryCost σ _))
 
-theorem run_sign (P : ℕ) (σ : Equiv.Perm Model.KeccakState) (p : Spec.Profile)
+theorem run_sign_cost (σ : Equiv.Perm Model.KeccakState) (p : Spec.Profile)
     (sk : Spec.SecretKey) (m : Req) {B : QReg} :
-    (permutationRuntime P σ).run₂ .instruments (runClassical (B := B) ((Spec.scheme p).sign sk m)) =
-      SubInstrument.pure (deterministic σ ((Spec.scheme p).sign sk m)) :=
-  run_deterministic P σ _ (Spec.simulateQ_sign σ sk m.toList)
+    (permutationRuntime σ).run₂ .instruments (runClassical (B := B)
+        (Model.withQueryCost Model.permutationCallCost ((Spec.scheme p).sign sk m))) =
+      SubInstrument.pure (deterministic σ ((Spec.scheme p).sign sk m),
+        (deterministic σ (Model.withQueryCost Model.permutationCallCost
+          ((Spec.scheme p).sign sk m))).2) :=
+  (run_deterministic σ _ (Spec.simulateQ_sign_cost σ sk m.toList)).trans
+    (congrArg _ (deterministic_withQueryCost σ _))
 
-theorem run_verify (P : ℕ) (σ : Equiv.Perm Model.KeccakState) (p : Spec.Profile)
+theorem run_verify_cost (σ : Equiv.Perm Model.KeccakState) (p : Spec.Profile)
     (pk : PK) (m : Req) (sig : Spec.Bytes) {B : QReg} :
-    (permutationRuntime P σ).run₂ .instruments
-        (runClassical (B := B) ((Spec.scheme p).verify pk m sig)) =
-      SubInstrument.pure (deterministic σ ((Spec.scheme p).verify pk m sig)) :=
-  run_deterministic P σ _ (Spec.simulateQ_verify σ pk m.toList sig)
+    (permutationRuntime σ).run₂ .instruments (runClassical (B := B)
+        (Model.withQueryCost Model.permutationCallCost ((Spec.scheme p).verify pk m sig))) =
+      SubInstrument.pure (deterministic σ ((Spec.scheme p).verify pk m sig),
+        (deterministic σ (Model.withQueryCost Model.permutationCallCost
+          ((Spec.scheme p).verify pk m sig))).2) :=
+  (run_deterministic σ _ (Spec.simulateQ_verify_cost σ pk m.toList sig)).trans
+    (congrArg _ (deterministic_withQueryCost σ _))
 
 end leanSphincs.QuantumGame.ModelBridge
