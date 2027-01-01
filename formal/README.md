@@ -74,9 +74,30 @@ closing `lake build`-only gaps such as `debug.skipKernelTC` or instance/delabora
 (`leanchecker-paranoid` and `lean4lean` also accept the export, whereas full `--paranoid` currently fails on
 Lean 4.36.0 due to a stack overflow in `nanoda` and rejections in `con-leche`/`con-ron`.)
 
-`python3 scripts/certificates.py regen` regenerates every certificate file in `Proof/Certificates/H30/`
-(`B30` at 33,981,680 signatures, `B20` at 130,687 signatures including its tail heavy cover) and
-`Proof/LifetimesH30.lean`, byte for byte, overwriting only the files it writes (requires Python 3.12 or later
-and `numpy`; accepts `[ROOT]` and `--jobs N`).
+Use Python 3.12 or later and NumPy to regenerate the B20 and B30 certificates.
+B20 covers 130,687 signatures including its tail heavy cover.
+B30 covers 33,981,680 signatures.
+The recorded single-worker run took about 100 minutes.
+
+Generate into an empty directory outside the checkout.
+Without an output path, `regen` overwrites tracked files and leaves old helpers in place.
+It emits 258 checker files in their form before [#161](https://github.com/ethereum/lean-sphincs-specs/pull/161).
+It omits `UDataEnvFast.lean` and `UDataPrecomp.lean` in both profiles.
+
+Run this from `formal/` to compare all 378 tracked files.
+The comparison currently reports differences and exits with a nonzero status.
+
+```sh
+(
+  set -eu
+  tmp=$(mktemp -d)
+  echo "Comparison directory: $tmp"
+  mkdir -p "$tmp/expected/Proof/Certificates" "$tmp/generated"
+  cp -R Proof/Certificates/H30 Proof/Certificates/H30.lean "$tmp/expected/Proof/Certificates/"
+  cp Proof/LifetimesH30.lean "$tmp/expected/Proof/"
+  python3 scripts/certificates.py regen "$tmp/generated" --jobs 1
+  diff -rq "$tmp/expected" "$tmp/generated"
+)
+```
 
 Parts of the Keccak and permutation models are adapted from leanVM's `formal/`.

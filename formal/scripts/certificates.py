@@ -29,9 +29,9 @@ Usage
     python3 scripts/certificates.py regen [ROOT] [--jobs N]
     python3 scripts/certificates.py probe <b> <N> [qCut] [d_exc] [d_del] [min_pcell]
 
-`regen` rewrites every generated certificate file under `ROOT` (default: `formal/`), byte for byte identical
-to the committed tree, overwriting only the files it emits. Then run `lake build` to have the kernel check
-every certificate.
+`regen` writes the certificate files under `ROOT` (default: `formal/`), overwriting only the files it emits.
+It emits the checker modules from before #161 and skips UDataEnvFast.lean and UDataPrecomp.lean in each profile.
+Pass an empty directory as `ROOT` and follow the comparison in formal/README.md.
 
 How the limits are searched (and what fails just above them)
 ------------------------------------------------------------
@@ -2327,7 +2327,7 @@ def _run_heavy_task(args):
 
 
 def regen(root: str, jobs: int):
-    """Regenerate every certificate file used by the build under `root`.
+    """Generate the certificate files under `root` (see the module docstring for how they differ from the build's).
 
     Writes only the files it generates (never removes whole directories).
     """
